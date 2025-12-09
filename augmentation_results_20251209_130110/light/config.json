@@ -1,0 +1,24 @@
+{
+  "name": "light_augs",
+  "augmentations": {
+    "random_horizontal_flip": {
+      "params": {
+        "p": 0.3
+      },
+      "enabled": true
+    },
+    "random_rotation": {
+      "params": {
+        "degrees": 10
+      },
+      "enabled": true
+    },
+    "color_jitter_light": {
+      "params": {
+        "brightness": 0.1,
+        "contrast": 0.1
+      },
+      "enabled": true
+    }
+  }
+}

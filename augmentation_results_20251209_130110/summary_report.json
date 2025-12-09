@@ -1,0 +1,45 @@
+{
+  "dataset_info": {
+    "path": "data/train",
+    "total_classes": 6,
+    "total_images": 180,
+    "class_names": [
+      "Гароу",
+      "Генос",
+      "Сайтама",
+      "Соник",
+      "Татсумаки",
+      "Фубуки"
+    ]
+  },
+  "pipelines": {
+    "Light": {
+      "num_augmentations": 3,
+      "augmentations": [
+        "random_horizontal_flip",
+        "random_rotation",
+        "color_jitter_light"
+      ]
+    },
+    "Medium": {
+      "num_augmentations": 4,
+      "augmentations": [
+        "random_horizontal_flip",
+        "random_rotation",
+        "color_jitter",
+        "random_crop"
+      ]
+    },
+    "Heavy": {
+      "num_augmentations": 6,
+      "augmentations": [
+        "random_horizontal_flip",
+        "random_rotation",
+        "color_jitter_strong",
+        "random_crop",
+        "random_perspective",
+        "random_grayscale"
+      ]
+    }
+  }
+}

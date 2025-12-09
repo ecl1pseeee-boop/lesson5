@@ -1,0 +1,52 @@
+{
+  "name": "heavy_augs",
+  "augmentations": {
+    "random_horizontal_flip": {
+      "params": {
+        "p": 0.5
+      },
+      "enabled": true
+    },
+    "random_rotation": {
+      "params": {
+        "degrees": 30
+      },
+      "enabled": true
+    },
+    "color_jitter_strong": {
+      "params": {
+        "brightness": 0.3,
+        "contrast": 0.3,
+        "saturation": 0.3,
+        "hue": 0.1
+      },
+      "enabled": true
+    },
+    "random_crop": {
+      "params": {
+        "size": [
+          224,
+          224
+        ],
+        "scale": [
+          0.7,
+          1.0
+        ]
+      },
+      "enabled": true
+    },
+    "random_perspective": {
+      "params": {
+        "distortion_scale": 0.3,
+        "p": 0.5
+      },
+      "enabled": true
+    },
+    "random_grayscale": {
+      "params": {
+        "p": 0.2
+      },
+      "enabled": true
+    }
+  }
+}

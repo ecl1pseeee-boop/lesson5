@@ -1,284 +1,425 @@
-# Задание 6: Дообучение с улучшениями
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torchvision import transforms, models
 from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
+from tqdm import tqdm
 import numpy as np
 
-from augmentations_basics.datasets import CustomImageDataset
+import os
+import shutil
+import random
 
-# 1. ПОДГОТОВКА ДАННЫХ С АУГМЕНТАЦИЯМИ
-print("1. Подготовка данных с аугментациями...")
+from lesson5.augmentations_basics.datasets import CustomImageDataset
 
-# Аугментации для тренировки
-train_transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.RandomHorizontalFlip(p=0.5),
-    transforms.RandomRotation(degrees=10),
-    transforms.ColorJitter(brightness=0.2, contrast=0.2),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                         std=[0.229, 0.224, 0.225])
-])
 
-# Только ресайз для валидации
-val_transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                         std=[0.229, 0.224, 0.225])
-])
+def create_validation_split(source_dir='data/train', val_ratio=0.2):
+    """
+    Создает валидационную выборку из тренировочной
+    """
+    val_dir = 'data/val'
 
-# Загрузка датасета
-dataset = CustomImageDataset('data/train', transform=None)  # Без трансформаций
+    # Удаляем старую val папку если существует
+    if os.path.exists(val_dir):
+        shutil.rmtree(val_dir)
 
-# Разделяем на train/val
-from torch.utils.data import random_split
+    os.makedirs(val_dir)
 
-train_size = int(0.8 * len(dataset))
-val_size = len(dataset) - train_size
-train_indices, val_indices = random_split(
-    range(len(dataset)),
-    [train_size, val_size]
+    # Получаем список классов
+    classes = [d for d in os.listdir(source_dir)
+               if os.path.isdir(os.path.join(source_dir, d))]
+
+    print(f"Найдено классов: {len(classes)}")
+
+    for class_name in classes:
+        print(f"\nОбработка класса: {class_name}")
+
+        # Создаем папки для класса
+        os.makedirs(os.path.join(val_dir, class_name), exist_ok=True)
+
+        # Получаем список изображений
+        class_dir = os.path.join(source_dir, class_name)
+        images = [f for f in os.listdir(class_dir)
+                  if f.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.tiff'))]
+
+        if not images:
+            print(f"  Внимание: В классе {class_name} нет изображений!")
+            continue
+
+        # Выбираем случайные изображения для валидации
+        num_val = max(1, int(len(images) * val_ratio))  # минимум 1 изображение
+        val_images = random.sample(images, num_val)
+
+        print(f"  Всего изображений: {len(images)}, для валидации: {num_val}")
+
+        # Перемещаем изображения в val
+        for img in val_images:
+            src = os.path.join(class_dir, img)
+            dst = os.path.join(val_dir, class_name, img)
+            shutil.move(src, dst)  # или copy2 если хотите сохранить в train
+
+    print(f"\nВалидационная выборка создана в {val_dir}")
+    return val_dir
+
+
+def train_pretrained_model(model_name='resnet18', num_epochs=10, batch_size=32):
+    """
+    Дообучение предобученной модели
+
+    Args:
+        model_name: имя модели ('resnet18', 'efficientnet_b0', 'mobilenet_v3_small')
+        num_epochs: количество эпох
+        batch_size: размер батча
+    """
+
+    print(f"ОБУЧЕНИЕ МОДЕЛИ: {model_name.upper()}")
+
+    # Проверяем наличие данных
+    if not os.path.exists('data/train'):
+        raise FileNotFoundError("Папка '../data/train' не найдена!")
+
+    # Проверяем валидационную выборку
+    if not os.path.exists('data/val'):
+        print("Валидационная выборка не найдена, создаем...")
+        create_validation_split('data/train', val_ratio=0.2)
+
+    # Устройство (GPU/CPU)
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"Используемое устройство: {device}")
+
+    # Аугментации для тренировки
+    transform_train = transforms.Compose([
+        transforms.Resize((224, 224)),
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomRotation(degrees=15),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                             std=[0.229, 0.224, 0.225])
+    ])
+
+    # Преобразования для валидации (без аугментаций)
+    transform_val = transforms.Compose([
+        transforms.Resize((224, 224)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                             std=[0.229, 0.224, 0.225])
+    ])
+
+    # Загрузка датасетов
+    print("\nЗагрузка датасетов...")
+    train_dataset = CustomImageDataset(
+        root_dir='data/train',
+        transform=transform_train
+    )
+
+    val_dataset = CustomImageDataset(
+        root_dir='data/val',
+        transform=transform_val,
+    )
+
+    # Информация о датасетах
+    num_classes = len(train_dataset.get_class_names())
+    print(f"Количество классов: {num_classes}")
+    print(f"Тренировочных изображений: {len(train_dataset)}")
+    print(f"Валидационных изображений: {len(val_dataset)}")
+
+    # Создаем DataLoader
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=0
+    )
+
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=0
+    )
+
+    # Инициализация модели
+    print(f"\nИнициализация модели {model_name}...")
+
+    if model_name == 'resnet18':
+        model = models.resnet18(weights='IMAGENET1K_V1')
+        model.fc = nn.Linear(model.fc.in_features, num_classes)
+
+    elif model_name == 'efficientnet_b0':
+        model = models.efficientnet_b0(weights='IMAGENET1K_V1')
+        model.classifier[1] = nn.Linear(model.classifier[1].in_features, num_classes)
+
+    elif model_name == 'mobilenet_v3_small':
+        model = models.mobilenet_v3_small(weights='IMAGENET1K_V1')
+        model.classifier[3] = nn.Linear(model.classifier[3].in_features, num_classes)
+
+    else:
+        raise ValueError(f"Модель {model_name} не поддерживается")
+
+    # Перенос модели на устройство
+    model = model.to(device)
+
+    # Функция потерь и оптимизатор
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters(), lr=0.001)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', patience=2, factor=0.1)
+
+    # Логи для визуализации
+    train_losses = []
+    val_losses = []
+    train_accuracies = []
+    val_accuracies = []
+
+    # Обучение
+    print(f"\nНачало обучения на {num_epochs} эпох...")
+
+    for epoch in range(num_epochs):
+        print(f"\nЭпоха {epoch + 1}/{num_epochs}")
+        print("-" * 40)
+
+        # Тренировка
+        model.train()
+        train_loss = 0.0
+        train_correct = 0
+        train_total = 0
+
+        train_bar = tqdm(train_loader, desc='Тренировка', leave=False)
+        for batch_idx, (inputs, labels) in enumerate(train_bar):
+            inputs, labels = inputs.to(device), labels.to(device)
+
+            optimizer.zero_grad()
+            outputs = model(inputs)
+            loss = criterion(outputs, labels)
+            loss.backward()
+            optimizer.step()
+
+            # Статистика
+            train_loss += loss.item()
+            _, predicted = outputs.max(1)
+            train_total += labels.size(0)
+            train_correct += predicted.eq(labels).sum().item()
+
+            # Обновляем прогресс-бар
+            train_bar.set_postfix({
+                'loss': loss.item(),
+                'acc': 100. * predicted.eq(labels).sum().item() / labels.size(0)
+            })
+
+        # Средние значения за эпоху
+        avg_train_loss = train_loss / len(train_loader)
+        train_accuracy = 100. * train_correct / train_total
+        train_losses.append(avg_train_loss)
+        train_accuracies.append(train_accuracy)
+
+        # Валидация
+        model.eval()
+        val_loss = 0.0
+        val_correct = 0
+        val_total = 0
+
+        with torch.no_grad():
+            val_bar = tqdm(val_loader, desc='Валидация', leave=False)
+            for inputs, labels in val_bar:
+                inputs, labels = inputs.to(device), labels.to(device)
+                outputs = model(inputs)
+                loss = criterion(outputs, labels)
+
+                val_loss += loss.item()
+                _, predicted = outputs.max(1)
+                val_total += labels.size(0)
+                val_correct += predicted.eq(labels).sum().item()
+
+                val_bar.set_postfix({
+                    'loss': loss.item(),
+                    'acc': 100. * predicted.eq(labels).sum().item() / labels.size(0)
+                })
+
+        # Средние значения валидации
+        avg_val_loss = val_loss / len(val_loader)
+        val_accuracy = 100. * val_correct / val_total
+        val_losses.append(avg_val_loss)
+        val_accuracies.append(val_accuracy)
+
+        # Обновление learning rate
+        scheduler.step(avg_val_loss)
+
+        # Вывод статистики
+        print(f"Тренировка: Loss: {avg_train_loss:.4f}, Accuracy: {train_accuracy:.2f}%")
+        print(f"Валидация:  Loss: {avg_val_loss:.4f}, Accuracy: {val_accuracy:.2f}%")
+
+        # Сохранение лучшей модели
+        if epoch == 0 or val_accuracy > max(val_accuracies[:-1]):
+            torch.save({
+                'epoch': epoch,
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+                'val_accuracy': val_accuracy,
+            }, f'best_model_{model_name}.pth')
+
+    # Сохранение финальной модели
+    torch.save({
+        'epoch': num_epochs,
+        'model_state_dict': model.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict(),
+        'train_losses': train_losses,
+        'val_losses': val_losses,
+        'train_accuracies': train_accuracies,
+        'val_accuracies': val_accuracies,
+    }, f'final_model_{model_name}.pth')
+
+    print(f"Лучшая точность на валидации: {max(val_accuracies):.2f}%")
+
+    return model, train_losses, val_losses, train_accuracies, val_accuracies
+
+
+def plot_training_history(train_losses, val_losses, train_accs, val_accs, model_name):
+    """Визуализация процесса обучения"""
+
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    # График потерь
+    epochs = range(1, len(train_losses) + 1)
+    axes[0].plot(epochs, train_losses, 'b-', label='Тренировка', linewidth=2)
+    axes[0].plot(epochs, val_losses, 'r-', label='Валидация', linewidth=2)
+    axes[0].set_xlabel('Эпоха', fontsize=12)
+    axes[0].set_ylabel('Loss', fontsize=12)
+    axes[0].set_title(f'Loss - {model_name}', fontsize=14)
+    axes[0].legend()
+    axes[0].grid(True, alpha=0.3)
+
+    # Отмечаем минимальный loss
+    min_val_loss_idx = np.argmin(val_losses)
+    axes[0].scatter(min_val_loss_idx + 1, val_losses[min_val_loss_idx],
+                    color='red', s=100, zorder=5)
+    axes[0].text(min_val_loss_idx + 1, val_losses[min_val_loss_idx] + 0.02,
+                 f'Min: {val_losses[min_val_loss_idx]:.3f}',
+                 ha='center', fontsize=10)
+
+    # График точности
+    axes[1].plot(epochs, train_accs, 'b-', label='Тренировка', linewidth=2)
+    axes[1].plot(epochs, val_accs, 'r-', label='Валидация', linewidth=2)
+    axes[1].set_xlabel('Эпоха', fontsize=12)
+    axes[1].set_ylabel('Accuracy (%)', fontsize=12)
+    axes[1].set_title(f'Accuracy - {model_name}', fontsize=14)
+    axes[1].legend()
+    axes[1].grid(True, alpha=0.3)
+
+    # Отмечаем максимальную точность
+    max_val_acc_idx = np.argmax(val_accs)
+    axes[1].scatter(max_val_acc_idx + 1, val_accs[max_val_acc_idx],
+                    color='red', s=100, zorder=5)
+    axes[1].text(max_val_acc_idx + 1, val_accs[max_val_acc_idx] - 5,
+                 f'Max: {val_accs[max_val_acc_idx]:.1f}%',
+                 ha='center', fontsize=10)
+
+    plt.tight_layout()
+    plt.savefig(f'training_history_{model_name}.png', dpi=150, bbox_inches='tight')
+    plt.show()
+
+
+def compare_models(models_to_train=['resnet18', 'efficientnet_b0', 'mobilenet_v3_small']):
+    """Сравнение нескольких моделей"""
+
+    results = {}
+
+    for model_name in models_to_train:
+        print(f"\n{'=' * 60}")
+        print(f"ОБУЧЕНИЕ: {model_name}")
+        print('=' * 60)
+
+        try:
+            model, train_losses, val_losses, train_accs, val_accs = train_pretrained_model(
+                model_name=model_name,
+                num_epochs=10,
+                batch_size=16  # Меньший batch_size для сравнения
+            )
+
+            results[model_name] = {
+                'train_losses': train_losses,
+                'val_losses': val_losses,
+                'train_accs': train_accs,
+                'val_accs': val_accs,
+                'best_val_acc': max(val_accs) if val_accs else 0
+            }
+
+            # Визуализация для каждой модели
+            plot_training_history(train_losses, val_losses, train_accs, val_accs, model_name)
+
+        except Exception as e:
+            print(f"❌ Ошибка при обучении {model_name}: {e}")
+            continue
+
+    # Сравнительная визуализация
+    if results:
+        plot_comparison(results)
+
+    return results
+
+
+def plot_comparison(results):
+    """Визуализация сравнения моделей"""
+
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    colors = {'resnet18': 'blue', 'efficientnet_b0': 'green', 'mobilenet_v3_small': 'red'}
+
+    # Сравнение точности
+    for model_name, data in results.items():
+        epochs = range(1, len(data['val_accs']) + 1)
+        axes[0].plot(epochs, data['val_accs'],
+                     color=colors.get(model_name, 'black'),
+                     linewidth=2,
+                     label=model_name,
+                     marker='o', markersize=4)
+
+    axes[0].set_xlabel('Эпоха', fontsize=12)
+    axes[0].set_ylabel('Accuracy (%)', fontsize=12)
+    axes[0].set_title('Сравнение точности на валидации', fontsize=14)
+    axes[0].legend()
+    axes[0].grid(True, alpha=0.3)
+
+    # Bar plot финальной точности
+    model_names = list(results.keys())
+    best_accs = [results[m]['best_val_acc'] for m in model_names]
+
+    bars = axes[1].bar(model_names, best_accs,
+                       color=[colors.get(m, 'gray') for m in model_names])
+    axes[1].set_xlabel('Модель', fontsize=12)
+    axes[1].set_ylabel('Лучшая точность (%)', fontsize=12)
+    axes[1].set_title('Сравнение лучшей точности', fontsize=14)
+    axes[1].grid(True, alpha=0.3, axis='y')
+
+    # Добавляем значения на столбцах
+    for bar, acc in zip(bars, best_accs):
+        axes[1].text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.5,
+                     f'{acc:.2f}%', ha='center', va='bottom', fontsize=10)
+
+    plt.tight_layout()
+    plt.savefig('model_comparison.png', dpi=150, bbox_inches='tight')
+    plt.show()
+
+    # Вывод результатов в таблицу
+    print("\n" + "=" * 60)
+    print("ИТОГОВЫЕ РЕЗУЛЬТАТЫ:")
+    print("=" * 60)
+    print(f"{'Модель':<25} {'Лучшая точность (%)':<20}")
+    print("-" * 50)
+    for model_name, data in results.items():
+        print(f"{model_name:<25} {data['best_val_acc']:<20.2f}")
+
+
+# Запуск обучения одной модели
+print("ЗАПУСК ОБУЧЕНИЯ RESNET18")
+model, train_losses, val_losses, train_accs, val_accs = train_pretrained_model(
+    model_name='resnet18',
+    num_epochs=10,
+    batch_size=32
 )
 
+# Визуализация результатов
+plot_training_history(train_losses, val_losses, train_accs, val_accs, 'resnet18')
 
-# Применяем разные трансформации к train и val
-class TransformedSubset(torch.utils.data.Dataset):
-    def __init__(self, dataset, indices, transform=None):
-        self.dataset = dataset
-        self.indices = indices
-        self.transform = transform
-
-    def __getitem__(self, idx):
-        img, label = self.dataset[self.indices[idx]]
-        if self.transform:
-            img = self.transform(img)
-        return img, label
-
-    def __len__(self):
-        return len(self.indices)
-
-
-train_dataset = TransformedSubset(dataset, train_indices, train_transform)
-val_dataset = TransformedSubset(dataset, val_indices, val_transform)
-
-train_loader = DataLoader(train_dataset, batch_size=16, shuffle=True, num_workers=2)
-val_loader = DataLoader(val_dataset, batch_size=16, shuffle=False, num_workers=2)
-
-print(f"Классы: {dataset.classes}")
-print(f"Train: {len(train_dataset)} изображений")
-print(f"Val: {len(val_dataset)} изображений")
-print(f"Размер батча: 16")
-
-# 2. МОДЕЛЬ С ПРЕДОБУЧЕННЫМИ ВЕСАМИ (если доступны)
-print("\n2. Настройка модели...")
-
-try:
-    # Пробуем загрузить с весами
-    import ssl
-
-    ssl._create_default_https_context = ssl._create_unverified_context
-    model = models.resnet18(weights='IMAGENET1K_V1')
-    print("✓ Используем предобученные веса ImageNet")
-except:
-    # Если не получается, создаем с случайными весами
-    print("⚠ Используем случайную инициализацию")
-    model = models.resnet18(weights=None)
-
-# Заменяем последний слой
-num_classes = len(dataset.classes)
-model.fc = nn.Linear(model.fc.in_features, num_classes)
-
-# Перенос на GPU если есть
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-model = model.to(device)
-print(f"Устройство: {device}")
-
-# 3. ОБУЧЕНИЕ С ПЛАНИРОВЩИКОМ
-print("\n3. Обучение модели...")
-
-criterion = nn.CrossEntropyLoss()
-optimizer = optim.Adam([
-    {'params': model.layer1.parameters(), 'lr': 0.0001},  # Меньший LR для старых слоев
-    {'params': model.layer2.parameters(), 'lr': 0.0001},
-    {'params': model.layer3.parameters(), 'lr': 0.0001},
-    {'params': model.layer4.parameters(), 'lr': 0.0001},
-    {'params': model.fc.parameters(), 'lr': 0.001},  # Больший LR для нового слоя
-])
-
-# История обучения
-history = {
-    'train_loss': [], 'train_acc': [],
-    'val_loss': [], 'val_acc': []
-}
-
-# Обучение
-epochs = 10
-best_val_acc = 0
-
-for epoch in range(epochs):
-    # ===== TRAIN =====
-    model.train()
-    train_loss = 0
-    correct = 0
-    total = 0
-
-    for batch_idx, (inputs, targets) in enumerate(train_loader):
-        inputs, targets = inputs.to(device), targets.to(device)
-
-        optimizer.zero_grad()
-        outputs = model(inputs)
-        loss = criterion(outputs, targets)
-        loss.backward()
-        optimizer.step()
-
-        train_loss += loss.item()
-        _, predicted = outputs.max(1)
-        total += targets.size(0)
-        correct += predicted.eq(targets).sum().item()
-
-    train_acc = 100. * correct / total
-    train_loss = train_loss / len(train_loader)
-
-    # ===== VALIDATION =====
-    model.eval()
-    val_loss = 0
-    correct = 0
-    total = 0
-
-    with torch.no_grad():
-        for batch_idx, (inputs, targets) in enumerate(val_loader):
-            inputs, targets = inputs.to(device), targets.to(device)
-            outputs = model(inputs)
-            loss = criterion(outputs, targets)
-
-            val_loss += loss.item()
-            _, predicted = outputs.max(1)
-            total += targets.size(0)
-            correct += predicted.eq(targets).sum().item()
-
-    val_acc = 100. * correct / total
-    val_loss = val_loss / len(val_loader)
-
-    # Сохраняем историю
-    history['train_loss'].append(train_loss)
-    history['train_acc'].append(train_acc)
-    history['val_loss'].append(val_loss)
-    history['val_acc'].append(val_acc)
-
-    # Сохраняем лучшую модель
-    if val_acc > best_val_acc:
-        best_val_acc = val_acc
-        torch.save(model.state_dict(), 'best_model.pth')
-
-    # Вывод прогресса
-    print(f'Epoch {epoch + 1:2d}/{epochs} | '
-          f'Train Loss: {train_loss:.4f} | Train Acc: {train_acc:6.2f}% | '
-          f'Val Loss: {val_loss:.4f} | Val Acc: {val_acc:6.2f}%')
-
-# 4. ВИЗУАЛИЗАЦИЯ
-print("\n4. Визуализация результатов...")
-
-fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-
-# Loss график
-axes[0].plot(history['train_loss'], label='Train Loss', linewidth=2)
-axes[0].plot(history['val_loss'], label='Val Loss', linewidth=2)
-axes[0].set_xlabel('Epoch')
-axes[0].set_ylabel('Loss')
-axes[0].set_title('Loss over epochs')
-axes[0].legend()
-axes[0].grid(True, alpha=0.3)
-
-# Accuracy график
-axes[1].plot(history['train_acc'], label='Train Accuracy', linewidth=2)
-axes[1].plot(history['val_acc'], label='Val Accuracy', linewidth=2)
-axes[1].set_xlabel('Epoch')
-axes[1].set_ylabel('Accuracy (%)')
-axes[1].set_title('Accuracy over epochs')
-axes[1].legend()
-axes[1].grid(True, alpha=0.3)
-
-plt.suptitle(f'Обучение ResNet18 на {num_classes} классах ({len(train_dataset)} train, {len(val_dataset)} val)',
-             fontsize=14, y=1.02)
-plt.tight_layout()
-plt.show()
-
-# 5. ТЕСТИРОВАНИЕ ЛУЧШЕЙ МОДЕЛИ
-print("\n5. Тестирование лучшей модели...")
-
-# Загружаем лучшую модель
-model.load_state_dict(torch.load('best_model.pth'))
-model.eval()
-
-# Confusion matrix
-from sklearn.metrics import confusion_matrix, classification_report
-import seaborn as sns
-
-all_preds = []
-all_labels = []
-
-with torch.no_grad():
-    for inputs, targets in val_loader:
-        inputs, targets = inputs.to(device), targets.to(device)
-        outputs = model(inputs)
-        _, preds = outputs.max(1)
-        all_preds.extend(preds.cpu().numpy())
-        all_labels.extend(targets.cpu().numpy())
-
-# Confusion Matrix
-cm = confusion_matrix(all_labels, all_preds)
-plt.figure(figsize=(10, 8))
-sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
-            xticklabels=dataset.classes,
-            yticklabels=dataset.classes)
-plt.title('Confusion Matrix')
-plt.xlabel('Predicted')
-plt.ylabel('True')
-plt.show()
-
-# Classification Report
-print("\nClassification Report:")
-print(classification_report(all_labels, all_preds, target_names=dataset.classes))
-
-# 6. ФИНАЛЬНЫЕ РЕЗУЛЬТАТЫ
-print("\n6. Финальные результаты:")
-print(f"Лучшая точность на валидации: {best_val_acc:.2f}%")
-print(f"Финальная точность на валидации: {history['val_acc'][-1]:.2f}%")
-
-# Анализ результатов по классам
-print("\nРезультаты по классам:")
-class_correct = np.zeros(num_classes)
-class_total = np.zeros(num_classes)
-
-with torch.no_grad():
-    for inputs, targets in val_loader:
-        inputs, targets = inputs.to(device), targets.to(device)
-        outputs = model(inputs)
-        _, preds = outputs.max(1)
-
-        for i in range(len(targets)):
-            label = targets[i]
-            class_correct[label] += preds[i].eq(label).item()
-            class_total[label] += 1
-
-for i in range(num_classes):
-    if class_total[i] > 0:
-        print(f"{dataset.classes[i]:15s}: {100 * class_correct[i] / class_total[i]:5.1f}% "
-              f"({int(class_correct[i])}/{int(class_total[i])})")
-
-# Сохранение полной модели
-torch.save({
-    'model_state_dict': model.state_dict(),
-    'optimizer_state_dict': optimizer.state_dict(),
-    'history': history,
-    'classes': dataset.classes,
-    'best_val_acc': best_val_acc
-}, 'final_model.pth')
-
-print("\n✅ Обучение завершено!")
-print(f"📁 Модель сохранена как 'final_model.pth'")
-print(f"🏆 Лучшая точность: {best_val_acc:.2f}%")
+# Для сравнения всех моделей раскомментируйте:
+# results = compare_models(['resnet18', 'efficientnet_b0', 'mobilenet_v3_small'])
